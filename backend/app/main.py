@@ -22,6 +22,7 @@ from app.core.telemetry import (
 from app.models.user import User
 from app.services.inference import load_model, predict_image
 from app.services.prediction_service import save_prediction
+from app.services.cache_service import cache_service, compute_image_hash
 
 app = FastAPI(title=settings.app_name, version=settings.app_version)
 
@@ -113,14 +114,16 @@ def readiness():
 
 
 # 4. Predict Endpoint using centralized settings
-@app.post("/api/v1/predict", 
-          response_model=PredictionResponse,
-          dependencies=[Depends(predict_rate_limiter)],
-          )
+@app.post(
+    "/api/v1/predict",
+    response_model=PredictionResponse,
+    dependencies=[Depends(predict_rate_limiter)],
+)
 async def predict(
+    response: Response,
     file: UploadFile = File(...),
-    current_user: Optional[User] = Depends(get_optional_current_user)
-    ):
+    current_user: Optional[User] = Depends(get_optional_current_user),
+):
     if file.content_type not in settings.allowed_image_types:
         raise HTTPException(status_code=415, detail="Upload a JPEG, PNG, or WebP image")
     data = await file.read(settings.max_image_bytes + 1)
@@ -128,25 +131,39 @@ async def predict(
         raise HTTPException(status_code=400, detail="Image is empty")
     if len(data) > settings.max_image_bytes:
         raise HTTPException(status_code=413, detail="Image exceeds 10 MB")
-    
-    # Run EfficientNet-B0 inference on threadpool with latency instrumentation
-    inf_start = time.perf_counter()
-    try:
-        top_5 = await run_in_threadpool(predict_image, data)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-    except (OSError, ValueError):
-        raise HTTPException(status_code=400, detail="Invalid or unsupported image")
-    finally:
-        inf_duration = time.perf_counter() - inf_start
-        ML_INFERENCE_DURATION_SECONDS.labels(
-            model_version=settings.model_version
-        ).observe(inf_duration)
+
+    # 1. Compute cryptographic SHA-256 image hash
+    image_hash = compute_image_hash(data)
+
+    # 2. Check dual-layer inference cache (Valkey -> In-Memory LRU)
+    cached_result = await cache_service.get(image_hash, settings.model_version)
+    if cached_result is not None:
+        top_5, cache_layer = cached_result
+        response.headers["X-Cache"] = "HIT"
+    else:
+        response.headers["X-Cache"] = "MISS"
+        # Run EfficientNet-B0 inference on threadpool with latency instrumentation
+        inf_start = time.perf_counter()
+        try:
+            top_5 = await run_in_threadpool(predict_image, data)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except (OSError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid or unsupported image")
+        finally:
+            inf_duration = time.perf_counter() - inf_start
+            ML_INFERENCE_DURATION_SECONDS.labels(
+                model_version=settings.model_version
+            ).observe(inf_duration)
+
+        # Store in dual-layer cache (24h TTL)
+        await cache_service.set(image_hash, settings.model_version, top_5)
 
     # Track classification distribution and Out-of-Distribution (OOD) status
     top_class = top_5[0]["food_name"]
     is_ood = str(top_5[0]["confidence"] < 0.35)
     PREDICTIONS_TOTAL.labels(top_food=top_class, is_ood=is_ood).inc()
+
     # Store prediction in PostgreSQL
     try:
         saved = await run_in_threadpool(
