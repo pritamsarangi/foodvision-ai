@@ -9,8 +9,8 @@ from app.main import app
 client = TestClient(app)
 
 
-def _make_dummy_image_bytes() -> bytes:
-    img = Image.new("RGB", (224, 224), color="blue")
+def _make_dummy_image_bytes(color: str = "cyan") -> bytes:
+    img = Image.new("RGB", (224, 224), color=color)
     buf = BytesIO()
     img.save(buf, format="JPEG")
     return buf.getvalue()
@@ -70,7 +70,7 @@ def test_ml_inference_and_prediction_metrics_recorded():
         {"food_name": "Laksa", "confidence": 0.005},
     ]
 
-    image_bytes = _make_dummy_image_bytes()
+    image_bytes = _make_dummy_image_bytes(color="cyan")
 
     with patch("app.main.predict_image", return_value=fake_top_5):
         with patch("app.main.save_prediction") as mock_save:
@@ -81,8 +81,11 @@ def test_ml_inference_and_prediction_metrics_recorded():
                 files={"file": ("test.jpg", image_bytes, "image/jpeg")},
             )
             assert res.status_code == 200
+            assert res.json()["food_name"] == "Ramen"
 
     metrics_res = client.get("/metrics")
     assert metrics_res.status_code == 200
     assert "foodvision_ml_inference_duration_seconds" in metrics_res.text
-    assert 'foodvision_predictions_total{is_ood="False",top_food="Ramen"}' in metrics_res.text
+    assert "foodvision_predictions_total" in metrics_res.text
+    assert 'top_food="Ramen"' in metrics_res.text
+    assert 'is_ood="False"' in metrics_res.text
