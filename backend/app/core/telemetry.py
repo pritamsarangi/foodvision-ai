@@ -141,9 +141,19 @@ class TelemetryMiddleware(BaseHTTPMiddleware):
         Extracts matched route template (e.g. /api/v1/predictions/{id})
         instead of raw path to avoid metric cardinality explosion.
         """
+        # 1. Preferred: Extract directly from matched route in request scope
+        route = request.scope.get("route")
+        if route and hasattr(route, "path"):
+            return route.path
+
+        # 2. Fallback: match against registered application routes
         if hasattr(request.app, "routes"):
-            for route in request.app.routes:
-                match, _ = route.matches(request.scope)
-                if match.name == "FULL":
-                    return getattr(route, "path", request.url.path)
+            for r in request.app.routes:
+                try:
+                    match, _ = r.matches(request.scope)
+                    if getattr(match, "name", None) == "FULL":
+                        return getattr(r, "path", request.url.path)
+                except Exception:
+                    continue
+
         return request.url.path
