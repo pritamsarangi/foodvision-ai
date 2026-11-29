@@ -53,6 +53,17 @@ RATE_LIMIT_HITS_TOTAL = Counter(
     ["prefix"],
 )
 
+CACHE_HITS_TOTAL = Counter(
+    "foodvision_cache_hits_total",
+    "Total inference cache hits",
+    ["cache_layer"],  # "valkey" or "in_memory"
+)
+
+CACHE_MISSES_TOTAL = Counter(
+    "foodvision_cache_misses_total",
+    "Total inference cache misses requiring full model forward pass",
+)
+
 
 def get_current_request_id() -> str:
     """Returns the current request's correlation ID."""
