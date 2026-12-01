@@ -114,7 +114,7 @@ sequenceDiagram
             Model-->>Cache: Top-5 Probabilities + Confidence
             Cache->>Limiter: Store in Valkey & In-Memory LRU (TTL 86400s)
         end
-        API->>DB: SET LOCAL app.current_user_id; INSERT into predictions;
+        API->>DB: SET LOCAL app.current_user_id & INSERT into predictions
         DB-->>API: Saved Record ID
         API-->>User: 200 OK + Prediction JSON + X-Cache (HIT/MISS)
     end
